@@ -44,7 +44,7 @@ Some scripts have settings at the top of the code that you are expected to edit 
     <br>
     <img src="assets/screenshots/orders.png" alt="Order Number Extractor Preview">
   </details>
-* **`queue_alert.js`**: Plays an alert sound when tickets are in the "Waiting for Triage" queue. Compact icon button opens a dropdown to toggle alerts, switch chime/alarm modes, and preview sounds.
+* **`queue_alert.js`**: Plays an alert sound when tickets are in the "Waiting for Triage" queue, and a distinct sound when chats are pending under "Open Chats" on the "Live chat" page (keeps alerting in background tabs). Compact icon button opens a dropdown to toggle alerts, switch chime/alarm modes, and preview sounds.
   <details>
     <summary>Preview</summary>
     <br>

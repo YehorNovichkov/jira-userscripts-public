@@ -3,15 +3,16 @@
 // @namespace   Violentmonkey Scripts
 // @match       https://*.atlassian.net/*
 // @grant       none
-// @version     1.1.3
+// @version     1.2.0
 // @author      oggmancuc
-// @description Plays an alert sound when tickets appear in the "Waiting for Triage" queue. Compact icon button with an interactive settings dropdown to configure chime/alarm modes and preview sounds.
+// @description Plays an alert sound when tickets appear in the "Waiting for Triage" queue, and a distinct sound when live chats are waiting on the "Live chat" page. Compact icon button with an interactive settings dropdown to configure chime/alarm modes and preview sounds.
 // ==/UserScript==
 
 ; (function () {
     'use strict'
 
     const QUEUE_NAME = 'Waiting for Triage'
+    const LIVE_CHAT_NAME = 'Live chat'
     const NORMAL_INTERVAL_MS = 30000   // 30 seconds
     const AGGRESSIVE_INTERVAL_MS = 5000 // 5 seconds
     const STORAGE_KEY = 'gm-queue-alert-enabled'
@@ -25,18 +26,36 @@
     let alertEnabled = localStorage.getItem(STORAGE_KEY) !== 'false' // default ON
     let aggressiveMode = localStorage.getItem(MODE_STORAGE_KEY) === 'aggressive' // default normal
     let previousCount = null
-    let intervalId = null
+    let stopTicker = null // stops the repeating alert timer
+    let tickerUrl = null
     let audioCtx = null // persistent AudioContext — created once, reused forever
 
     // ── Resilient DOM helpers ────────────────────────────────────────────
     /**
      * Returns the queue heading element if we're on the target queue page.
-     * Strategy: find the h1 whose trimmed text matches the queue name.
+     * Strategy: find the h1 whose trimmed text matches the queue name (or the live chat caption).
      */
     function getQueueHeading() {
-        const headings = document.querySelectorAll('h1')
-        for (const h of headings) {
-            if (h.textContent.trim() === QUEUE_NAME) return h
+        const sel = location.pathname.includes('/live-chat') ? 'h1, h2' : 'h1'
+        for (const h of document.querySelectorAll(sel)) {
+            const text = h.textContent.trim()
+            if (text === QUEUE_NAME || text === LIVE_CHAT_NAME) return h
+        }
+        return null
+    }
+
+    function isLiveChat() {
+        return getQueueHeading()?.textContent.trim() === LIVE_CHAT_NAME
+    }
+
+    /**
+     * Pending (unclaimed) chats: the number badge next to the "Open Chats" section label.
+     */
+    function getPendingChatCount() {
+        for (const span of document.querySelectorAll('span')) {
+            if (span.textContent.trim() !== 'Open Chats') continue
+            const n = parseInt(span.parentElement?.nextElementSibling?.textContent.trim(), 10)
+            if (!isNaN(n)) return n
         }
         return null
     }
@@ -49,6 +68,8 @@
      * Extracts the ticket count from the live-region counter or table.
      */
     function getTicketCount() {
+        if (isLiveChat()) return getPendingChatCount()
+
         // Strategy 1: aria-live counter with "work item" text
         const liveRegions = document.querySelectorAll('span[aria-live="polite"]')
         for (const el of liveRegions) {
@@ -83,10 +104,38 @@
     }
 
     function playAlertSound() {
-        if (aggressiveMode) {
-            playAggressiveSound()
-        } else {
-            playNormalSound()
+        playSound(aggressiveMode)
+    }
+
+    function playSound(aggressive) {
+        if (isLiveChat()) playChatSound(aggressive)
+        else if (aggressive) playAggressiveSound()
+        else playNormalSound()
+    }
+
+    // Live chat: rising three-note triangle "ding-ding-ding" (chime) or square-wave phone trill (alarm)
+    function playChatSound(aggressive) {
+        try {
+            const ctx = getAudioContext()
+            const now = ctx.currentTime
+            const notes = aggressive
+                ? Array.from({ length: 12 }, (_, i) => ({ freq: i % 2 ? 1319 : 1047, start: i * 0.06 + (i >= 6 ? 0.25 : 0), len: 0.06 }))
+                : [784, 988, 1175].map((freq, i) => ({ freq, start: i * 0.14, len: 0.35 }))
+
+            notes.forEach(({ freq, start, len }) => {
+                const osc = ctx.createOscillator()
+                const gain = ctx.createGain()
+                osc.type = aggressive ? 'square' : 'triangle'
+                osc.frequency.value = freq
+                gain.gain.setValueAtTime(aggressive ? 0.2 : 0.3, now + start)
+                gain.gain.exponentialRampToValueAtTime(0.001, now + start + len)
+                osc.connect(gain)
+                gain.connect(ctx.destination)
+                osc.start(now + start)
+                osc.stop(now + start + len)
+            })
+        } catch (e) {
+            console.warn('[Queue Alert] Could not play chat sound:', e)
         }
     }
 
@@ -180,16 +229,32 @@
     }
 
     function stopInterval() {
-        if (intervalId !== null) {
-            clearInterval(intervalId)
-            intervalId = null
+        if (stopTicker !== null) {
+            stopTicker()
+            stopTicker = null
+        }
+    }
+
+    // Hidden tabs throttle main-thread timers (Chrome: down to once a minute); worker timers keep their pace.
+    function startTicker(ms, fn) {
+        try {
+            tickerUrl = tickerUrl || URL.createObjectURL(new Blob(['onmessage = e => setInterval(() => postMessage(0), e.data)'], { type: 'text/javascript' }))
+            const worker = new Worker(tickerUrl)
+            let fallbackId = null
+            worker.onmessage = fn
+            worker.onerror = () => { worker.terminate(); fallbackId = setInterval(fn, ms) } // CSP may block blob workers
+            worker.postMessage(ms)
+            return () => { worker.terminate(); clearInterval(fallbackId) }
+        } catch (e) {
+            const id = setInterval(fn, ms)
+            return () => clearInterval(id)
         }
     }
 
     function startInterval() {
         stopInterval()
         const interval = aggressiveMode ? AGGRESSIVE_INTERVAL_MS : NORMAL_INTERVAL_MS
-        intervalId = setInterval(() => {
+        stopTicker = startTicker(interval, () => {
             if (!alertEnabled) return
             if (!isOnTargetQueue()) return
 
@@ -199,7 +264,7 @@
             if (count > 0) playAlertSound()
             previousCount = count
             updatePopoverContent()
-        }, interval)
+        })
     }
 
     // ── UI Injection & Dropdown Popover ──────────────────────────────────
@@ -494,8 +559,10 @@
             badgeText = aggressiveMode ? 'ALARM ON' : 'ALERT ON'
         }
 
+        const live = isLiveChat()
+        const unit = live ? 'chat' : 'ticket'
         const count = getTicketCount()
-        const countText = count !== null ? `${count} ${count === 1 ? 'ticket' : 'tickets'} in queue` : 'Queue monitoring ready'
+        const countText = count !== null ? `${count} ${unit}${count === 1 ? '' : 's'} ${live ? 'pending' : 'in queue'}` : 'Queue monitoring ready'
 
         popover.innerHTML = `
             <div class="gm-pop-header">
@@ -506,7 +573,7 @@
             <label class="gm-switch-row" id="gm-alert-switch-row">
                 <div class="gm-switch-text">
                     <span class="gm-switch-title">Sound Alert</span>
-                    <span class="gm-switch-sub">Play sound when tickets arrive</span>
+                    <span class="gm-switch-sub">Play sound when ${unit}s arrive</span>
                 </div>
                 <div class="gm-toggle-switch">
                     <input type="checkbox" id="gm-alert-checkbox" ${alertEnabled ? 'checked' : ''}>
@@ -522,7 +589,7 @@
                         <span class="gm-card-icon">🔔</span>
                         <div>
                             <div class="gm-card-label">Gentle Chime</div>
-                            <div class="gm-card-timing">Two tones, repeats every 30s</div>
+                            <div class="gm-card-timing">Chime, repeats every 30s</div>
                         </div>
                     </div>
                     <button type="button" class="gm-play-btn" data-preview="normal" title="Preview chime">▶ Play</button>
@@ -541,7 +608,7 @@
             </div>
 
             <div class="gm-pop-footer">
-                <span>Waiting for Triage</span>
+                <span>${live ? 'Open Chats' : QUEUE_NAME}</span>
                 <span>${countText}</span>
             </div>
         `
@@ -571,12 +638,7 @@
         playBtns.forEach(btn => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation()
-                const previewType = btn.dataset.preview
-                if (previewType === 'aggressive') {
-                    playAggressiveSound()
-                } else {
-                    playNormalSound()
-                }
+                playSound(btn.dataset.preview === 'aggressive')
             })
         })
     }
@@ -668,11 +730,19 @@
             }
         }
 
-        if (!toolbar && h1Wrapper.nextElementSibling) {
+        if (!toolbar && !isLiveChat() && h1Wrapper.nextElementSibling) {
             toolbar = h1Wrapper.nextElementSibling
         }
 
-        if (!toolbar) return null
+        if (!toolbar) {
+            if (!isLiveChat()) return null
+            // Live chat page has no star toolbar: sit right after the caption
+            const group = document.createElement('div')
+            group.id = GROUP_ID
+            group.style.marginLeft = '8px'
+            heading.insertAdjacentElement('afterend', group)
+            return group
+        }
 
         const flexRow = toolbar.querySelector('[data-testid*="favorite-button"], [aria-label="Star"]')
             ?.closest('div[class]')?.parentElement || toolbar
@@ -751,7 +821,7 @@
                 injectButton()
             }
 
-            if (isOnTargetQueue() && alertEnabled && intervalId === null) {
+            if (isOnTargetQueue() && alertEnabled && stopTicker === null) {
                 checkQueue()
                 startInterval()
             }
