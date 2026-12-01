@@ -341,6 +341,10 @@
                 color: var(--ds-text, #172B4D);
                 animation: gm-alert-fade-in 0.15s cubic-bezier(0.2, 0, 0, 1);
             }
+            #${GROUP_ID}.gm-align-left #${POPOVER_ID} {
+                left: 0;
+                right: auto;
+            }
             @keyframes gm-alert-fade-in {
                 from { opacity: 0; transform: translateY(-4px); }
                 to { opacity: 1; transform: translateY(0); }
@@ -736,11 +740,11 @@
 
         if (!toolbar) {
             if (!isLiveChat()) return null
-            // Live chat page has no star toolbar: sit right after the caption
+            // Live chat has no Jira toolbar: sit beside the title block in its flex row, popover opening rightwards
             const group = document.createElement('div')
             group.id = GROUP_ID
-            group.style.marginLeft = '8px'
-            heading.insertAdjacentElement('afterend', group)
+            group.className = 'gm-align-left'
+            h1Wrapper.insertAdjacentElement('afterend', group)
             return group
         }
 
