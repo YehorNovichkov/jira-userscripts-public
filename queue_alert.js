@@ -3,7 +3,7 @@
 // @namespace   Violentmonkey Scripts
 // @match       https://*.atlassian.net/*
 // @grant       none
-// @version     1.2.0
+// @version     1.2.1
 // @author      oggmancuc
 // @description Plays an alert sound when tickets appear in the "Waiting for Triage" queue, and a distinct sound when live chats are waiting on the "Live chat" page. Compact icon button with an interactive settings dropdown to configure chime/alarm modes and preview sounds.
 // ==/UserScript==
